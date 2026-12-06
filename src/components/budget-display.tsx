@@ -94,7 +94,7 @@ export function BudgetDisplay({ budget, duration }: BudgetDisplayProps) {
                   if (active && payload && payload.length) {
                     return (
                       <div className="rounded-lg border bg-background p-2 shadow-sm">
-                        <p className="text-sm font-bold">{`${payload[0].name}: $${payload[0].value?.toFixed(2)}`}</p>
+                        <p className="text-sm font-bold">{`${payload[0].name}: $${Number(payload[0].value).toFixed(2)}`}</p>
                       </div>
                     );
                   }

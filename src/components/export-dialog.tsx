@@ -16,17 +16,17 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import { Share, Copy, Check, FileText, Printer } from 'lucide-react';
-import type { GeneratePersonalizedItineraryOutput } from '@/ai/flows/itinerary-schemas';
+import type { ItineraryWithInput } from '@/ai/flows/itinerary-schemas';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { PrintView } from './print-view';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 
 interface ExportDialogProps {
-  itineraryData: GeneratePersonalizedItineraryOutput;
+  itineraryData: ItineraryWithInput;
 }
 
-function generatePlainText(itineraryData: GeneratePersonalizedItineraryOutput): string {
+function generatePlainText(itineraryData: ItineraryWithInput): string {
     const { itinerary, budget, practicalInfo } = itineraryData;
     const destination = itineraryData.input.destination || 'your destination';
 

@@ -1,6 +1,8 @@
 
 import {z} from 'genkit';
 
+import { MAX_TRIP_DAYS } from '@/lib/trip-duration';
+
 /**
  * Represents a geographical location with latitude and longitude, address, phone, and website.
  */
@@ -92,7 +94,7 @@ const PracticalInfoSchema = z.object({
  */
 export const GeneratePersonalizedItineraryInputSchema = z.object({
   destination: z.string().describe('The travel destination (city, country, etc.).'),
-  duration: z.number().describe('The duration of the trip in days.'),
+  duration: z.number().int().min(1).max(MAX_TRIP_DAYS).describe('The duration of the trip in days.'),
   interests: z.string().describe('A list of interests the user has (e.g., "history, food, hiking").'),
   budget: z.enum(['low', 'medium', 'high']).describe("The user's budget level."),
   travelers: z.number().optional().describe('The number of people traveling.'),
@@ -113,3 +115,6 @@ export const GeneratePersonalizedItineraryOutputSchema = z.object({
   practicalInfo: PracticalInfoSchema.describe('Practical travel information.'),
 });
 export type GeneratePersonalizedItineraryOutput = z.infer<typeof GeneratePersonalizedItineraryOutputSchema>;
+export type ItineraryWithInput = GeneratePersonalizedItineraryOutput & {
+  input: GeneratePersonalizedItineraryInput;
+};

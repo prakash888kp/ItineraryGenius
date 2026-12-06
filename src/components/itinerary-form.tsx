@@ -11,6 +11,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Loader2, Plus, Minus, UserCheck, Briefcase, Heart, Users, Backpack } from 'lucide-react';
 import type { GeneratePersonalizedItineraryInput } from '@/ai/flows/itinerary-schemas';
+import { MAX_TRIP_DAYS } from '@/lib/trip-duration';
 
 const suggestedInterests = [
   { id: 'hiking', label: 'Hiking' },
@@ -30,7 +31,7 @@ const travelStyles = [
 
 const formSchema = z.object({
   destination: z.string().min(2, { message: 'Destination must be at least 2 characters.' }),
-  duration: z.coerce.number().int().min(1, { message: 'Duration must be at least 1 day.' }).max(14, { message: 'Duration cannot exceed 14 days.'}),
+  duration: z.coerce.number().int().min(1, { message: 'Duration must be at least 1 day.' }).max(MAX_TRIP_DAYS, { message: 'Duration cannot exceed 14 days.'}),
   travelStyle: z.string().optional(),
   suggestedInterests: z.array(z.string()).optional(),
   otherInterests: z.array(z.object({ value: z.string() })).optional(),

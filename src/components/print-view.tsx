@@ -1,9 +1,9 @@
 // src/components/print-view.tsx
-import type { GeneratePersonalizedItineraryOutput, ItineraryDayWithImage } from '@/ai/flows/itinerary-schemas';
+import type { ItineraryWithInput, ItineraryDayWithImage } from '@/ai/flows/itinerary-schemas';
 import { QRCodeSVG } from 'qrcode.react';
 
 interface PrintViewProps {
-  itineraryData: GeneratePersonalizedItineraryOutput;
+  itineraryData: ItineraryWithInput;
 }
 
 const Icon = ({ path, className }: { path: string; className?: string }) => (
