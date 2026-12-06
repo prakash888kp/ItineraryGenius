@@ -2,6 +2,7 @@
 'use server';
 
 import { ai } from '@/ai/genkit';
+import { z } from 'genkit';
 import { generateImage } from './generate-image';
 import {
   GeneratePersonalizedItineraryOutput,
@@ -10,7 +11,7 @@ import {
   GeneratePersonalizedItineraryInput,
 } from './itinerary-schemas';
 
-function createTextPrompt(input: GeneratePersonalizedItineraryInput): string {
+function createTextPrompt(input: GeneratePersonalizedItineraryInput, firstDay: number, lastDay: number): string {
   // Explicitly define the full schema in the prompt for clarity.
   const schemaForPrompt = `{
     "tripTitle": "string",
@@ -116,19 +117,104 @@ function createTextPrompt(input: GeneratePersonalizedItineraryInput): string {
 
   return `
     You are an expert travel planner. Your task is to generate a personalized travel itinerary in JSON format.
-    The output MUST be valid JSON and strictly adhere to the following schema. Ensure ALL fields are included and have the correct data types. For optional fields, include them if you have relevant information, otherwise omit them or use null.
+    The output MUST be valid JSON and strictly adhere to the following schema. Ensure ALL fields are included and have the correct data types. For optional fields, include them if you have relevant information, otherwise omit them.
     ${schemaForPrompt}
 
     Based on the following preferences, generate the complete itinerary:
     - Destination: ${input.destination}
     - Duration: ${input.duration} days
+    - Requested days: ${firstDay} through ${lastDay}, inclusive
     - Interests: ${input.interests}
     - Budget: ${input.budget}
     ${input.travelers ? `- Number of travelers: ${input.travelers}` : ''}
     ${input.travelStyle ? `- Travel Style: This traveler is a '${input.travelStyle}'. Tailor the suggestions for activities, accommodation, and tone to fit this style.` : ''}
 
-    Generate the itinerary now, ensuring all required fields in the JSON schema are present and correctly populated. For activities, provide estimated timings, full addresses, phone numbers, and websites if available. Also, include estimated costs for specific activities and suggest accommodation options with costs. Provide a URL for an interactive map covering the itinerary locations.
+    Return exactly ${lastDay - firstDay + 1} days, numbered ${firstDay} through ${lastDay} in ascending order. Only day 1 should include arrival, and only day ${input.duration} should include departure. The trip summary and daily budget should describe the whole trip. Include one main activity per morning, afternoon, and evening. Keep each description to one sentence. Include estimated times and costs and provide addresses, phone numbers, and websites when known. Prioritize including every requested day over optional details.
   `;
+}
+
+const DAYS_PER_REQUEST = 3;
+
+const CompactActivitySchema = z.tuple([z.string(), z.string(), z.number(), z.number()]);
+const CompactItinerarySchema = z.object({
+  title: z.string(),
+  overview: z.string(),
+  currency: z.string(),
+  dailyCosts: z.tuple([z.number(), z.number(), z.number()]),
+  days: z.array(z.tuple([z.number(), z.string(), CompactActivitySchema, CompactActivitySchema, CompactActivitySchema])),
+});
+
+function compactPrompt(input: GeneratePersonalizedItineraryInput, firstDay: number, lastDay: number) {
+  return `Generate a ${input.duration}-day travel plan for ${JSON.stringify(input.destination)}
+with these interests: ${JSON.stringify(input.interests)}. Budget: ${input.budget}.
+Travel style: ${JSON.stringify(input.travelStyle ?? '')}. Travelers: ${input.travelers ?? 1}.
+Requested days: ${firstDay} through ${lastDay}, inclusive.
+Use this exact JSON structure with each row's activities in morning, afternoon, evening order:
+{"title":"Kyoto trip","overview":"Short summary","currency":"JPY","dailyCosts":[50,25,20],"days":[[1,"Old Kyoto",["Temple visit","See the historic grounds",35.01,135.78],["Market","Try seasonal street food",35.00,135.76],["Riverside walk","Stroll along the river",35.00,135.77]]]}
+dailyCosts is accommodation, food, activities in USD. Each activity is [name,description,latitude,longitude].
+Include exactly ${lastDay - firstDay + 1} numbered rows. Keep descriptions to six words and output compact JSON without indentation. Use real venues and numeric coordinates.`;
+}
+
+function expandCompactItinerary(data: unknown): GeneratePersonalizedItineraryOutput {
+  const { title, overview, currency, dailyCosts, days } = CompactItinerarySchema.parse(data);
+  const [accommodation, food, activities] = dailyCosts;
+  const part = ([activity, description, lat, lon]: z.infer<typeof CompactActivitySchema>) => ({
+    title: activity,
+    activities: [{ activity, description, location: { lat, lon } }],
+  });
+  return {
+    tripTitle: title,
+    overview,
+    itinerary: days.map(([day, title, morning, afternoon, evening]) => ({
+      day, title, imagePrompt: title, morning: part(morning), afternoon: part(afternoon), evening: part(evening),
+    })),
+    budget: { accommodation, food, activities, total: accommodation + food + activities },
+    practicalInfo: { currency, packingList: [], localEtiquette: [], localPhrases: [], transportationTips: [],
+      visaInfo: 'Check official entry requirements for your nationality.', emergencyContacts: {} },
+  };
+}
+
+async function generateDays(input: GeneratePersonalizedItineraryInput, firstDay: number, lastDay: number, apiKey?: string) {
+  const compact = !apiKey && input.duration > DAYS_PER_REQUEST;
+  const body = JSON.stringify({
+    model: 'openai-fast',
+    messages: [{ role: 'user', content: compact ? compactPrompt(input, firstDay, lastDay) : createTextPrompt(input, firstDay, lastDay) }],
+    response_format: { type: 'json_object' },
+  });
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const url = apiKey ? 'https://gen.pollinations.ai/v1/chat/completions' : 'https://text.pollinations.ai/openai';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body,
+        signal: AbortSignal.timeout(60_000),
+      });
+      if ([401, 402, 403, 429].includes(response.status)) {
+        throw new Error('The itinerary provider is unavailable or rate-limited.', { cause: response.status });
+      }
+      if (!response.ok) throw new Error(`Provider returned HTTP ${response.status}`);
+      const completion = await response.json();
+      const content = completion?.choices?.[0]?.message?.content;
+      if (typeof content !== 'string') throw new Error('Provider returned no itinerary text');
+      const data = JSON.parse(content);
+      const result = compact ? expandCompactItinerary(data) : GeneratePersonalizedItineraryOutputSchema.parse(data);
+      if (result.itinerary.length !== lastDay - firstDay + 1 ||
+          !result.itinerary.every((day, index) => day.day === firstDay + index)) {
+        throw new Error('Provider returned missing or out-of-order days');
+      }
+      return result;
+    } catch (error) {
+      if (error instanceof Error && typeof error.cause === 'number') throw error;
+      if (attempt === 1) {
+        console.error(`Failed to generate days ${firstDay}-${lastDay}`, error);
+        break;
+      }
+    }
+  }
+  throw new Error(`Could not generate days ${firstDay}-${lastDay}. Try again.`);
 }
 
 const generateItineraryFlow = ai.defineFlow(
@@ -138,40 +224,19 @@ const generateItineraryFlow = ai.defineFlow(
     outputSchema: GeneratePersonalizedItineraryOutputSchema.extend({ input: GeneratePersonalizedItineraryInputSchema }),
   },
   async (input) => {
-    let itineraryResult: GeneratePersonalizedItineraryOutput;
-
-    // STEP 1: Use Pollinations text endpoint to generate JSON string response
-    try {
-      const prompt = createTextPrompt(input);
-      const encoded = encodeURIComponent(prompt);
-      const url = `https://text.pollinations.ai/${encoded}?model=openai&json=true`;
-
-      const response = await fetch(url);
-      if (!response.ok) {
-        throw new Error(`Pollinations text API failed with status ${response.status}`);
-      }
-
-      const textResult = await response.text();
-      // since we requested json=true, response is the JSON object as a string
-
-      const parsedJson = JSON.parse(textResult);
-      const validationResult = GeneratePersonalizedItineraryOutputSchema.safeParse(parsedJson);
-
-      if (!validationResult.success) {
-        console.error("JSON validation failed:", validationResult.error);
-        throw new Error(`Invalid AI response format. Details: ${validationResult.error.message}`);
-      }
-
-      itineraryResult = validationResult.data;
-
-    } catch (e: any) {
-      console.error("Text generation failed.", e);
-      throw new Error(`Text generation failed. Please try again. Details: ${e.message}`);
+    const apiKey = process.env.POLLINATIONS_API_KEY?.trim();
+    const daysPerRequest = apiKey ? DAYS_PER_REQUEST : input.duration;
+    const batches = [];
+    for (let firstDay = 1; firstDay <= input.duration; firstDay += daysPerRequest) {
+      batches.push(generateDays(input, firstDay, Math.min(firstDay + daysPerRequest - 1, input.duration), apiKey));
     }
+    const sections = await Promise.all(batches);
+    const itineraryResult = sections[0];
+    const days = sections.flatMap(section => section.itinerary);
 
     // STEP 2: Generate images per day using your generateImage helper
     const itineraryWithImages = await Promise.all(
-      itineraryResult.itinerary.map(async (day) => {
+      days.map(async (day) => {
         try {
           // Use a simpler prompt for image generation
           const imagePrompt = `A scenic view of ${input.destination} related to: ${day.title}`;

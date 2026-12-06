@@ -36,16 +36,19 @@ const generateImageFlow = ai.defineFlow(
   async (input) => {
     // Pollinations.ai URL encode prompts.
     const urlEncodedPrompt = encodeURIComponent(input.prompt);
-    const pollinationUrl = `https://image.pollinations.ai/prompt/${urlEncodedPrompt}`;
+    const pollinationUrl = `https://image.pollinations.ai/prompt/${urlEncodedPrompt}?width=480&height=320`;
 
     try {
-      const response = await fetch(pollinationUrl);
+      const response = await fetch(pollinationUrl, { signal: AbortSignal.timeout(15_000) });
       if (!response.ok) {
         throw new Error(`Pollinations API failed with status: ${response.statusText}`);
       }
       
       const imageBuffer = await response.arrayBuffer();
-      const contentType = response.headers.get('content-type') || 'image/jpeg';
+      const contentType = response.headers.get('content-type');
+      if (!contentType?.startsWith('image/') || imageBuffer.byteLength > 192 * 1024) {
+        throw new Error('Generated image is invalid or exceeds the size limit');
+      }
       const base64Image = Buffer.from(imageBuffer).toString('base64');
       const imageUrl = `data:${contentType};base64,${base64Image}`;
 
